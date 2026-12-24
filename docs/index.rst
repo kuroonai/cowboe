@@ -70,10 +70,10 @@ Features
       Works from text files: a PMF, trajectories of the reaction coordinate
       and a WHAM metadata file. Use it with any MD engine.
 
-   .. grid-item-card:: Tested
+   .. grid-item-card:: Functions or classes
 
-      A regression suite checks that the published example is reproduced on
-      current numpy, matplotlib and seaborn.
+      Call it with one function per step, or use the classes behind them to
+      get results back as values and to optimize more than two parameters.
 
 What it does not do
 -------------------
@@ -128,6 +128,7 @@ Computational Efficiency", *Macromolecular Theory and Simulations* **33**,
    method
    installation
    quickstart
+   classes
    files
    settings
    nelder_mead

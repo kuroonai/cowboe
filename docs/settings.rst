@@ -1,18 +1,39 @@
 Settings
 ========
 
-Defaults live in two dictionaries, ``cowboe_settings`` and ``wham_settings``.
-They are ordinary Python dicts: change them with ``update`` before calling
-the functions that use them, and the change lasts for the rest of the session.
+Defaults live in ``SETTINGS``, a dictionary with two sections: ``'common'``
+and ``'wham'``. Change them with :func:`~cowboe.update_settings` before
+calling the functions that use them; the change lasts for the rest of the
+session.
 
 .. code-block:: python
 
-   from cowboe import cowboe_settings, wham_settings, settings_update
+   from cowboe import update_settings, settings_update
 
-   cowboe_settings.update({'param B': 2.5})
-   wham_settings.update({'temp': 298.0})
+   update_settings('common', {'param_B': 2.5})
+   update_settings('wham', {'temp': 298.0})
 
    settings_update()   # prints every setting and its current value
+
+``update_settings`` rejects names it does not know, so a misspelled setting
+is reported instead of being silently ignored.
+
+.. admonition:: Scripts written for versions before 1.2
+
+   ``cowboe_settings`` and ``wham_settings`` still exist and are the same two
+   sections. They also accept the old key names, so
+   ``cowboe_settings.update({'param B': 2.5})`` keeps working. The old names
+   are listed in :ref:`old-setting-names`.
+
+Every class also takes its own ``settings`` dictionary, which leaves the
+shared defaults untouched:
+
+.. code-block:: python
+
+   from cowboe import SETTINGS, WindowCalculator
+
+   mine = dict(SETTINGS['common'], conv_min_first_window=1.0, conv_min_last_window=20.0)
+   calculator = WindowCalculator(mine)
 
 .. _axis-limits:
 
@@ -40,9 +61,9 @@ Fix both axes
 
 .. code-block:: python
 
-   from cowboe import cowboe_settings
+   from cowboe import update_settings
 
-   cowboe_settings.update({'xlim': (2, 16), 'ylim': (-0.5, 16)})
+   update_settings('common', {'xlim': (2, 16), 'ylim': (-0.5, 16)})
 
 These are the values used for the figures in the paper.
 
@@ -51,14 +72,14 @@ Fix one axis only
 
 .. code-block:: python
 
-   cowboe_settings.update({'xlim': (0, 20)})   # y stays automatic
+   update_settings('common', {'xlim': (0, 20)})   # y stays automatic
 
 Go back to automatic
 ~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: python
 
-   cowboe_settings.update({'xlim': None, 'ylim': None})
+   update_settings('common', {'xlim': None, 'ylim': None})
 
 Different limits for different figures
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -69,12 +90,12 @@ usually need different y ranges. Change the setting between calls:
 .. code-block:: python
 
    # gradient figures: |dF/dξ| up to about 12 kcal/mol/Å
-   cowboe_settings.update({'xlim': (2, 16), 'ylim': (0, 12)})
+   update_settings('common', {'xlim': (2, 16), 'ylim': (0, 12)})
    pmftopoints(location='.', testpmf='test_pmf.txt')
    cowboe(A=3.5, V=0.8, sc=8, name='point3', subtype='run', location='.')
 
    # PMF figures: free energy up to about 20 kcal/mol
-   cowboe_settings.update({'ylim': (-0.5, 20)})
+   update_settings('common', {'ylim': (-0.5, 20)})
    pmfcompare(pmfs=['benchmark.txt', '3.txt'], name='compare', splices=[8, 10])
 
 Which figures use them
@@ -102,7 +123,7 @@ trajectory figures always scale automatically.
    ``xlim`` and ``ylim`` only change how figures are drawn. They have no
    effect on the windows, force constants or fitness values. The range of
    the reaction coordinate that the windows cover is set by
-   ``conv. min of 1st window`` and ``conv. min of last window`` below.
+   ``conv_min_first_window`` and ``conv_min_last_window`` below.
 
 Describing your system
 ----------------------
@@ -115,13 +136,13 @@ configured range.
 
 .. code-block:: python
 
-   cowboe_settings.update({'conv. min of 1st window': 1.0,
-                           'conv. min of last window': 20.0,
-                           'conventional window width': 0.5,
-                           'conventional no of windows': 39})
+   update_settings('common', {'conv_min_first_window': 1.0,
+                           'conv_min_last_window': 20.0,
+                           'conventional_window_width': 0.5,
+                           'conventional_window_count': 39})
 
-All cowboe_settings
--------------------
+The 'common' section
+--------------------
 
 .. list-table::
    :header-rows: 1
@@ -130,72 +151,72 @@ All cowboe_settings
    * - Key
      - Default
      - Meaning
-   * - ``conv. min of 1st window``
+   * - ``conv_min_first_window``
      - ``2.5``
      - Centre of the first conventional window. Sets the lower edge of the
        generated windows and the default start of the range.
-   * - ``conv. min of last window``
+   * - ``conv_min_last_window``
      - ``14.5``
      - Centre of the last conventional window. Sets the upper edge of the
        generated windows and the default end of the range.
-   * - ``conventional window width``
+   * - ``conventional_window_width``
      - ``0.5``
      - Spacing of the conventional windows. Sets the conventional force
        constant used for comparison.
-   * - ``conventional no of windows``
+   * - ``conventional_window_count``
      - ``24``
      - Number of conventional windows. With ``sc``, sets the total sampling
        budget.
-   * - ``conventional force constant``
+   * - ``conventional_force_constant``
      - ``7``
      - Force constant of the conventional scheme (informational).
-   * - ``param B``
+   * - ``param_B``
      - ``2.0``
      - Default maximum window width.
    * - ``equal_sampling``
      - ``True``
      - Give every window the same sampling time. ``False`` distributes it in
        proportion to window width.
-   * - ``polynomial fit order``
+   * - ``polynomial_fit_order``
      - ``12``
      - Order of the polynomial fitted to the test PMF.
-   * - ``Number of datapoints``
+   * - ``datapoints``
      - ``100000``
      - Points on the grid the gradient is interpolated onto.
    * - ``xlim``, ``ylim``
      - ``None``
      - Axis limits of the PMF and gradient figures. See :ref:`axis-limits`.
-   * - ``reaction coordinate unit``
+   * - ``reaction_coordinate_unit``
      - ξ in Å
      - Label of the x axis.
-   * - ``PMF unit``
+   * - ``PMF_unit``
      - kcal/mol
      - Label of the y axis of PMF figures.
-   * - ``fig extension``
+   * - ``fig_extension``
      - ``jpg``
      - Format of saved figures, for example ``png`` or ``pdf``.
-   * - ``error bar``
+   * - ``error_bar``
      - ``False``
      - Draw error bars from the third column of PMF files.
-   * - ``error every``
+   * - ``error_every``
      - ``3``
      - Draw an error bar on every n-th point.
    * - ``markers``, ``colors``, ``linestyles``
      - lists
      - Styles cycled through by ``pmfcompare``.
-   * - ``mark every``, ``marker size``
+   * - ``mark_every``, ``marker_size``
      - ``3``, ``10``
      - Marker spacing and size.
    * - ``NM_alpha``, ``NM_gamma``, ``NM_beta``, ``NM_delta``
      - ``1``, ``2``, ``0.5``, ``0.5``
      - Reflection, expansion, contraction and shrink coefficients.
-   * - ``KS coefficent D``
+   * - ``KS_coefficient_D``
      - ``1.36``
      - Coefficient of the critical value in the Kolmogorov-Smirnov test
        (1.36 corresponds to a significance level of 0.05).
 
-wham_settings
--------------
+The 'wham' section
+------------------
 
 Defaults for :func:`~cowboe.cowboe_wham`. Each can also be passed to the
 function directly.
@@ -229,7 +250,52 @@ function directly.
 Changing the defaults permanently
 ---------------------------------
 
-``update`` lasts for one Python session. To change a default for good, put
-the ``update`` calls at the top of your own script, or edit the
-``common_settings`` and ``wham_settings`` dicts at the end of
-``cowboe/cowboe.py`` in a source checkout.
+A change lasts for one Python session. To change a default for good, put
+the ``update_settings`` calls at the top of your own script, or edit
+``SETTINGS`` in ``cowboe/settings.py`` in a source checkout.
+
+.. _old-setting-names:
+
+Setting names before 1.2
+------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Before 1.2
+     - Now
+   * - ``PMF unit``
+     - ``PMF_unit``
+   * - ``reaction coordinate unit``
+     - ``reaction_coordinate_unit``
+   * - ``polynomial fit order``
+     - ``polynomial_fit_order``
+   * - ``param B``
+     - ``param_B``
+   * - ``Number of datapoints``
+     - ``datapoints``
+   * - ``conventional force constant``
+     - ``conventional_force_constant``
+   * - ``conventional window width``
+     - ``conventional_window_width``
+   * - ``conventional no of windows``
+     - ``conventional_window_count``
+   * - ``conv. min of 1st window``
+     - ``conv_min_first_window``
+   * - ``conv. min of last window``
+     - ``conv_min_last_window``
+   * - ``fill colour``
+     - ``fill_color``
+   * - ``error every``
+     - ``error_every``
+   * - ``error bar``
+     - ``error_bar``
+   * - ``fig extension``
+     - ``fig_extension``
+   * - ``KS coefficent D``
+     - ``KS_coefficient_D``
+   * - ``mark every``
+     - ``mark_every``
+   * - ``marker size``
+     - ``marker_size``
