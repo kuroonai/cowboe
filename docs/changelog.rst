@@ -28,6 +28,10 @@ values are identical to 1.1.0.
   :func:`~cowboe.update_settings`, which rejects unknown names.
   ``cowboe_settings`` and ``wham_settings`` remain and accept the old names.
 - Every class accepts its own ``settings`` dictionary.
+- The intermediate file written by ``pmf_to_points`` is now ``variables.npz``,
+  which holds plain arrays, instead of a pickle. A ``variables.pkl`` from an
+  earlier version is still read, through a reader that accepts numpy arrays
+  only.
 - :func:`~cowboe.cowboe` no longer changes the working directory or redirects
   ``sys.stdout`` while it runs, and also saves the sampling-time figure.
 

@@ -31,11 +31,11 @@ def pmf_to_points(location=None, test_pmf=None, order=None, **legacy):
 
     The test PMF is smoothed with a polynomial fit, differentiated, and the
     absolute gradient is interpolated onto a fine grid. The result is saved as
-    ``variables.pkl`` in ``location`` for :func:`cowboe`.
+    ``variables.npz`` in ``location`` for :func:`cowboe`.
 
     Args:
-        location (str): Folder holding the test pmf file. The pickled variable
-            file and the figures are written here too.
+        location (str): Folder holding the test pmf file. The variable file
+            and the figures are written here too.
         test_pmf (str): Name of the test pmf file.
         order (int, optional): Order of the polynomial fit. Default is the
             'polynomial_fit_order' setting.
@@ -44,7 +44,7 @@ def pmf_to_points(location=None, test_pmf=None, order=None, **legacy):
         dict: ``x`` and ``y`` (reaction coordinate and absolute gradient on the
         fine grid, from the far end of the coordinate inwards), ``extremes``,
         ``crest`` and ``trough`` (indices of the extreme points of the
-        gradient) and ``variables_file`` (path of the pickle).
+        gradient) and ``variables_file`` (path of the saved file).
     """
     args = legacy_arguments('pmf_to_points', legacy, {'testpmf': 'test_pmf'},
                             {'test_pmf': test_pmf})
@@ -107,11 +107,8 @@ def pmf_to_points(location=None, test_pmf=None, order=None, **legacy):
 
     viz.plot_window_guess(x, y, extremes, crest, trough, os.path.join(loc, viz.filename('guess')))
 
-    # window bounds of the initial guess
-    bounds = tuple(tuple(np.arange(extremes[i], extremes[i + 1] + 1)) for i in range(len(extremes) - 1))
-
-    variables_file = os.path.join(loc, 'variables.pkl')
-    FileHandler.save_pickle(variables_file, [x, y, extremes, extreme_values, crest, trough, bounds])
+    variables_file = FileHandler.save_variables(loc, x=x, y=y, extremes=extremes,
+                                                extreme_values=extreme_values, crest=crest, trough=trough)
 
     return {'x': x, 'y': y, 'extremes': extremes, 'crest': crest, 'trough': trough,
             'variables_file': variables_file}
@@ -561,8 +558,8 @@ def cowboe(param_a=None, param_v=None, sampling_considered=None, name=None, subt
         name (str): Name of the point being evaluated.
         subtype (str, optional): Name of the sub type of the system. Kept for
             record keeping only.
-        location (str): Location of the pickled variable file created from the
-            test file by :func:`pmf_to_points`.
+        location (str): Location of the variable file created from the test
+            file by :func:`pmf_to_points`.
         param_b (float, optional): Parameter 'B' of the cowboe equation.
             Default is the 'param_B' setting. (Before 1.2: ``B``.)
         equal_sampling (bool, optional): True gives every window the same
@@ -593,8 +590,8 @@ def cowboe(param_a=None, param_v=None, sampling_considered=None, name=None, subt
     location = os.path.abspath(location)
     outdir = FileHandler.ensure_directory(name)
 
-    x, y, extremes, extreme_values, crest, trough, bounds = FileHandler.load_pickle(
-        os.path.join(location, 'variables.pkl'))
+    variables = FileHandler.load_variables(location)
+    x, y, extremes, crest, trough = (variables[key] for key in ('x', 'y', 'extremes', 'crest', 'trough'))
 
     calculator = WindowCalculator(settings)
     figures = _WindowFigures(settings, outdir, location, A, B)

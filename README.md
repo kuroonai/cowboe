@@ -163,7 +163,7 @@ from cowboe import (pmftopoints, cowboe, cowboe_wham, cowboefit, pmfcompare, pmf
 ex = os.path.abspath('examples')   # run from the repository root
 os.chdir(ex)                       # output is written to the current directory
 
-# 1. Test PMF -> gradient -> variables.pkl (written to `location`)
+# 1. Test PMF -> gradient -> variables.npz (written to `location`)
 pmftopoints(location=ex, testpmf='test_pmf.txt', order=12)
 
 # 2. Build windows for one parameter combination.
@@ -228,7 +228,7 @@ Full documentation is on the [documentation site](https://kuroonai.github.io/cow
 
 | Name | Purpose |
 | --- | --- |
-| `pmf_to_points(location, test_pmf, order)` | Smooth the test PMF, compute its gradient, and save the result as `variables.pkl` in `location`. |
+| `pmf_to_points(location, test_pmf, order)` | Smooth the test PMF, compute its gradient, and save the result as `variables.npz` in `location`. |
 | `cowboe(param_a, param_v, sampling_considered, name, location, ...)` | Build windows, force constants and sampling times for one parameter combination; write the table, log and figures to a folder called `name`. Returns the result. |
 | `WindowCalculator` | The window construction method on its own. `build(...)` returns windows, force constants and sampling times without writing files. |
 | `cowboe_wham(location, name, mc_trials, ...)` | Run Grossfield's WHAM on the trajectories in `location`. Raises an error if `wham` is missing or fails. |

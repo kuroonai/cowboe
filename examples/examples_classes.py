@@ -47,7 +47,7 @@ update_settings('common', {'xlim': (2, 16), 'ylim': (-0.5, 16)})
 ###############################################################################
 # 1. Window construction
 ###############################################################################
-# Test pmf -> gradient on a fine grid. Also saved as variables.pkl for cowboe().
+# Test pmf -> gradient on a fine grid. Also saved as variables.npz for cowboe().
 points = pmf_to_points(location=loc, test_pmf='test_pmf.txt', order=12)
 
 # WindowCalculator is the method on its own: no files, no figures. Here it

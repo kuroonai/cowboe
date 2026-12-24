@@ -54,6 +54,38 @@ def test_custom_settings_do_not_touch_defaults(points):
 
 
 # ------------------------------------------------------------------ windows
+def test_variables_from_older_versions_are_read_safely(points, workdir):
+    import pickle
+
+    # a variables.pkl as written before 1.2, including its tuple of index tuples
+    bounds = tuple(tuple(np.arange(i, i + 3)) for i in range(2))
+    old = [points['x'], points['y'], points['extremes'], points['y'][points['extremes']],
+           points['crest'], points['trough'], bounds]
+    os.makedirs('old')
+    with open(os.path.join('old', 'variables.pkl'), 'wb') as f:
+        pickle.dump(old, f, protocol=-1)
+    loaded = cw.FileHandler.load_variables('old')
+    np.testing.assert_array_equal(loaded['x'], points['x'])
+    np.testing.assert_array_equal(loaded['extremes'], points['extremes'])
+    assert cw.cowboe(param_a=3.5, param_v=0.8, sampling_considered=8, name='fromold',
+                     location='old')['count'] == 14
+
+    # a pickle that would run code when loaded is refused
+    class Payload:
+        def __reduce__(self):
+            return (os.mkdir, ('pwned',))
+
+    os.makedirs('bad')
+    with open(os.path.join('bad', 'variables.pkl'), 'wb') as f:
+        pickle.dump([Payload()], f)
+    with pytest.raises(pickle.UnpicklingError, match='numpy arrays'):
+        cw.FileHandler.load_variables('bad')
+    assert not os.path.exists('pwned')
+
+    with pytest.raises(FileNotFoundError, match='pmf_to_points'):
+        cw.FileHandler.load_variables('tests-no-such-folder')
+
+
 def test_window_calculator_without_files(points, examples, workdir):
     before = set(os.listdir('.'))
     result = cw.WindowCalculator().build(points['x'], points['y'], points['extremes'],

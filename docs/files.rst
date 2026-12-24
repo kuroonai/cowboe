@@ -59,7 +59,7 @@ Output of the other functions
    * - Function
      - Writes
    * - :func:`~cowboe.pmftopoints`
-     - ``variables.pkl``, ``pol_smooth-grad.txt`` and three figures, in
+     - ``variables.npz``, ``pol_smooth-grad.txt`` and three figures, in
        ``location``.
    * - :func:`~cowboe.cowboe_wham`
      - The PMF file and ``wham_output.txt`` in ``location``; the PMF file is

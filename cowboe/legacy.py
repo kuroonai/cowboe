@@ -24,7 +24,7 @@ def pmftopoints(**kwargs):
 
     Parameters:
         location : string
-            Folder holding the test pmf file; the pickled variable file is saved here.
+            Folder holding the test pmf file; the variable file is saved here.
 
         testpmf : string
             Name of the test pmf file.

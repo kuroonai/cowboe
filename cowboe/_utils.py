@@ -14,6 +14,25 @@ __all__ = ['FileHandler']
 trapz = getattr(np, 'trapezoid', None) or getattr(np, 'trapz')
 
 
+class _ArrayUnpickler(pickle.Unpickler):
+    """Unpickler that only rebuilds numpy arrays and numpy scalars."""
+
+    _ALLOWED = {
+        ('numpy', 'ndarray'), ('numpy', 'dtype'),
+        ('numpy.core.multiarray', '_reconstruct'), ('numpy.core.multiarray', 'scalar'),
+        ('numpy._core.multiarray', '_reconstruct'), ('numpy._core.multiarray', 'scalar'),
+        # arrays written with pickle protocol 5
+        ('numpy.core.numeric', '_frombuffer'), ('numpy._core.numeric', '_frombuffer'),
+    }
+
+    def find_class(self, module, name):
+        if (module, name) not in self._ALLOWED:
+            raise pickle.UnpicklingError(
+                "variables.pkl may only contain numpy arrays, but it refers to {}.{}. "
+                "Recreate the file with pmf_to_points().".format(module, name))
+        return super().find_class(module, name)
+
+
 class FileHandler:
     """Reading and writing of the files cowboe works with."""
 
@@ -24,17 +43,49 @@ class FileHandler:
         os.makedirs(directory, exist_ok=True)
         return directory
 
-    @staticmethod
-    def save_pickle(file_path, data):
-        """Pickle ``data`` to ``file_path``."""
-        with open(file_path, 'wb') as f:
-            pickle.dump(data, f, protocol=-1)
+    VARIABLES_FILE = 'variables.npz'
+    _VARIABLES = ('x', 'y', 'extremes', 'extreme_values', 'crest', 'trough')
 
-    @staticmethod
-    def load_pickle(file_path):
-        """Load a pickled object from ``file_path``."""
-        with open(file_path, 'rb') as f:
-            return pickle.load(f)
+    @classmethod
+    def save_variables(cls, location, **arrays):
+        """
+        Save the output of pmf_to_points (``x``, ``y``, ``extremes``,
+        ``extreme_values``, ``crest`` and ``trough``) as ``variables.npz`` in
+        ``location``. The file holds plain arrays only.
+
+        Returns:
+            str: Path of the file.
+        """
+        path = os.path.join(location, cls.VARIABLES_FILE)
+        np.savez(path, **{name: np.asarray(arrays[name]) for name in cls._VARIABLES})
+        return path
+
+    @classmethod
+    def load_variables(cls, location):
+        """
+        Load the output of pmf_to_points from ``location``.
+
+        Reads ``variables.npz``. A ``variables.pkl`` written by a version
+        before 1.2 is still read, through an unpickler that accepts numpy
+        arrays and nothing else, so that a file from an untrusted source
+        cannot run code.
+
+        Returns:
+            dict: ``x``, ``y``, ``extremes``, ``extreme_values``, ``crest`` and ``trough``.
+        """
+        path = os.path.join(location, cls.VARIABLES_FILE)
+        if os.path.isfile(path):
+            with np.load(path, allow_pickle=False) as data:
+                return {name: data[name] for name in cls._VARIABLES}
+
+        old = os.path.join(location, 'variables.pkl')
+        if os.path.isfile(old):
+            with open(old, 'rb') as f:
+                values = _ArrayUnpickler(f).load()
+            return {name: np.asarray(value) for name, value in zip(cls._VARIABLES, values)}
+
+        raise FileNotFoundError("No {} in {}. Run pmf_to_points(location=..., test_pmf=...) first.".format(
+            cls.VARIABLES_FILE, location))
 
     @staticmethod
     def load_pmf(file_path):
