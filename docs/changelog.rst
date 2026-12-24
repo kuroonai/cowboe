@@ -29,9 +29,9 @@ values are identical to 1.1.0.
   ``cowboe_settings`` and ``wham_settings`` remain and accept the old names.
 - Every class accepts its own ``settings`` dictionary.
 - The intermediate file written by ``pmf_to_points`` is now ``variables.npz``,
-  which holds plain arrays, instead of a pickle. A ``variables.pkl`` from an
-  earlier version is still read, through a reader that accepts numpy arrays
-  only.
+  which holds plain arrays, instead of a pickle. A pickle can run code when
+  it is loaded, so a ``variables.pkl`` from an earlier version is no longer
+  read: run ``pmf_to_points`` again to recreate it.
 - :func:`~cowboe.cowboe` no longer changes the working directory or redirects
   ``sys.stdout`` while it runs, and also saves the sampling-time figure.
 

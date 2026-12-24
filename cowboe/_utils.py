@@ -3,7 +3,6 @@
 import functools
 import glob
 import os
-import pickle
 import warnings
 
 import numpy as np
@@ -12,25 +11,6 @@ __all__ = ['FileHandler']
 
 # np.trapz was renamed to np.trapezoid in numpy 2.0 and later removed
 trapz = getattr(np, 'trapezoid', None) or getattr(np, 'trapz')
-
-
-class _ArrayUnpickler(pickle.Unpickler):
-    """Unpickler that only rebuilds numpy arrays and numpy scalars."""
-
-    _ALLOWED = {
-        ('numpy', 'ndarray'), ('numpy', 'dtype'),
-        ('numpy.core.multiarray', '_reconstruct'), ('numpy.core.multiarray', 'scalar'),
-        ('numpy._core.multiarray', '_reconstruct'), ('numpy._core.multiarray', 'scalar'),
-        # arrays written with pickle protocol 5
-        ('numpy.core.numeric', '_frombuffer'), ('numpy._core.numeric', '_frombuffer'),
-    }
-
-    def find_class(self, module, name):
-        if (module, name) not in self._ALLOWED:
-            raise pickle.UnpicklingError(
-                "variables.pkl may only contain numpy arrays, but it refers to {}.{}. "
-                "Recreate the file with pmf_to_points().".format(module, name))
-        return super().find_class(module, name)
 
 
 class FileHandler:
@@ -65,27 +45,28 @@ class FileHandler:
         """
         Load the output of pmf_to_points from ``location``.
 
-        Reads ``variables.npz``. A ``variables.pkl`` written by a version
-        before 1.2 is still read, through an unpickler that accepts numpy
-        arrays and nothing else, so that a file from an untrusted source
-        cannot run code.
+        Reads ``variables.npz``. The ``variables.pkl`` written by versions
+        before 1.2 is a pickle, which can run code when loaded, and is
+        deliberately not read: run pmf_to_points again to recreate the data
+        from the test PMF.
 
         Returns:
             dict: ``x``, ``y``, ``extremes``, ``extreme_values``, ``crest`` and ``trough``.
+
+        Raises:
+            FileNotFoundError: There is no ``variables.npz`` in ``location``.
         """
         path = os.path.join(location, cls.VARIABLES_FILE)
         if os.path.isfile(path):
             with np.load(path, allow_pickle=False) as data:
                 return {name: data[name] for name in cls._VARIABLES}
 
-        old = os.path.join(location, 'variables.pkl')
-        if os.path.isfile(old):
-            with open(old, 'rb') as f:
-                values = _ArrayUnpickler(f).load()
-            return {name: np.asarray(value) for name, value in zip(cls._VARIABLES, values)}
-
-        raise FileNotFoundError("No {} in {}. Run pmf_to_points(location=..., test_pmf=...) first.".format(
-            cls.VARIABLES_FILE, location))
+        message = "No {} in {}. Run pmf_to_points(location=..., test_pmf=...) first.".format(
+            cls.VARIABLES_FILE, location)
+        if os.path.isfile(os.path.join(location, 'variables.pkl')):
+            message += (" The variables.pkl found there was written by a version before 1.2; that "
+                        "format is no longer read, and pmf_to_points recreates the data in the new one.")
+        raise FileNotFoundError(message)
 
     @staticmethod
     def load_pmf(file_path):
