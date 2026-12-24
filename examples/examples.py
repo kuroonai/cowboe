@@ -76,7 +76,7 @@ wham_settings.update({"tol" : 0.00015})
 ###############################################################################
 '''
 pmftopoints() converts the test pmf into the gradient the algorithm works on.
-It writes a pickle file called variables.pkl to 'location', which cowboe() reads.
+It writes a file called variables.npz to 'location', which cowboe() reads.
 '''
 pmftopoints(location=loc, testpmf='test_pmf.txt', order=12)
 

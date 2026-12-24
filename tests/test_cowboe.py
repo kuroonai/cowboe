@@ -37,7 +37,7 @@ def test_public_api():
 def test_window_construction_matches_example(workdir, examples):
     """A=3.5, B=2.0, V=0.8 must reproduce the 14 windows used for point '3'."""
     cw.pmftopoints(location='.', testpmf='test_pmf.txt', order=12)
-    assert os.path.isfile('variables.pkl')
+    assert os.path.isfile('variables.npz')
 
     cw.cowboe(A=3.5, B=2.0, V=0.8, sc=8, name='point3', subtype='100mc',
               location='.', equal_sampling=True)

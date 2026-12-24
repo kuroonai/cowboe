@@ -69,7 +69,7 @@ External programs
 Library versions
 ----------------
 
-Version 1.1.0 is tested on Python 3.12 with numpy 2.5, matplotlib 3.11,
+Version 1.2.0 is tested on Python 3.12 with numpy 2.5, matplotlib 3.11,
 scipy 1.18, pandas 3.1 and seaborn 0.13. Version 1.0.9 and earlier need
 ``numpy<2`` and ``matplotlib<3.6`` for ``cowboefit``, ``NMprogress`` and
 ``cowboe3Dsurface`` to work.

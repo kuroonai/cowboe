@@ -32,7 +32,7 @@ The same steps, condensed:
    ex = os.path.abspath('examples')   # run from the repository root
    os.chdir(ex)                       # output is written to the current directory
 
-   # 1. Test PMF -> gradient -> variables.pkl (written to `location`)
+   # 1. Test PMF -> gradient -> variables.npz (written to `location`)
    pmftopoints(location=ex, testpmf='test_pmf.txt', order=12)
 
    # 2. Build windows for one parameter combination.

@@ -148,3 +148,4 @@ examples/cowboe3Dsurface.mp4
 
 # Sphinx output
 docs/_build/
+examples/variables.npz
