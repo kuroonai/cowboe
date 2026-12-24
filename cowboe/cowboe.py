@@ -18,9 +18,10 @@ import time
 import random
 import shutil
 import pickle
-import imageio
 import inspect
-import json as j
+import warnings
+import functools
+import subprocess
 import matplotlib
 import numpy as np
 import pandas as pd
@@ -31,11 +32,12 @@ from scipy.stats import ks_2samp
 from matplotlib import animation, cm
 from matplotlib import pylab as plt
 from math import sqrt, fabs, erf, log
-from mpl_toolkits.mplot3d import Axes3D
 from scipy.interpolate import interp1d as inp
 from scipy.signal import argrelextrema as extrema
-from shapely.geometry import Polygon
-import matplotlib.ticker as mticker
+from PIL import Image
+
+# np.trapz was renamed to np.trapezoid in numpy 2.0 and later removed
+_trapz = getattr(np, 'trapezoid', None) or getattr(np, 'trapz')
 
 font = {
         'weight' : 'bold',
@@ -44,6 +46,54 @@ font = {
 matplotlib.rc('font', **font)
 
 
+def _restore_state(func):
+    """
+    Restores the working directory and sys.stdout when the wrapped function
+    returns or fails, so an error cannot leave the session in another folder
+    or with printing redirected to a log file.
+    """
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        cwd = os.getcwd()
+        stdout = sys.stdout
+        try:
+            return func(*args, **kwargs)
+        finally:
+            if sys.stdout is not stdout:
+                redirected, sys.stdout = sys.stdout, stdout
+                try:
+                    redirected.close()
+                except Exception:
+                    pass
+            os.chdir(cwd)
+    return wrapper
+
+
+def _axis_limits(yticks=True):
+    """
+    Applies the 'xlim' and 'ylim' settings to the current plot. A value of
+    None leaves that axis to matplotlib's autoscaling.
+    """
+    xlim, ylim = cowboe_settings['xlim'], cowboe_settings['ylim']
+    if xlim is not None:
+        plt.xlim(xlim)
+    if ylim is not None:
+        plt.ylim(ylim)
+        if yticks:
+            plt.yticks(range(int(ylim[0]), int(ylim[1] + 2.0), 2))
+
+
+def _traj_files(loc):
+    """Names of the .traj files in loc, sorted."""
+    return sorted(os.path.basename(f) for f in glob.glob(os.path.join(loc, '*.traj')))
+
+
+def _kde(data, **kwargs):
+    """Kernel density estimate of a trajectory's reaction coordinate values."""
+    sns.kdeplot(x=np.asarray(data, dtype=float), **kwargs)
+
+
+@_restore_state
 def pmftopoints(**kwargs):
     """
     Takes the test pmf file as input and generates gradient and initial guess for windows
@@ -64,7 +114,7 @@ def pmftopoints(**kwargs):
     oldpath = os.getcwd()
     
     freeenergyfile = kwargs['testpmf']
-    loc = kwargs['location']
+    loc = os.path.abspath(kwargs['location'])
     
     os.chdir(loc)
     
@@ -86,6 +136,17 @@ def pmftopoints(**kwargs):
     dnoinf = d[spltice::] #removing inf entries
     slopetime=location[len(d)-len(dnoinf):] # xaxis value
     
+    # The conventional window settings default to the system the method was
+    # developed on; warn when they clearly do not describe this PMF.
+    rc_first, rc_last = cowboe_settings["conv. min of 1st window"], cowboe_settings["conv. min of last window"]
+    rc_tol = 2.0 * cowboe_settings["conventional window width"]
+    if abs(slopetime.min() - rc_first) > rc_tol or abs(slopetime.max() - rc_last) > rc_tol:
+        warnings.warn("The test PMF spans {:.3f} to {:.3f} along the reaction coordinate, but cowboe_settings "
+                      "describes a conventional scheme from {} to {} ('conv. min of 1st window', "
+                      "'conv. min of last window'). Update these, 'conventional window width' and "
+                      "'conventional no of windows' with cowboe_settings.update() before calling cowboe()."
+                      .format(slopetime.min(), slopetime.max(), rc_first, rc_last), stacklevel=3)
+    
     #polynomial fitting
     p = np.poly1d(np.polyfit(slopetime, dnoinf, polyfitorder))
     d_polyfit_smoothed = p(slopetime) # polynomially smoothed pmf 
@@ -96,9 +157,7 @@ def pmftopoints(**kwargs):
     plt.plot(slopetime, d_pol_smoothed,c='g',label='fitted', marker='s', ms=cowboe_settings['marker size'],markevery=cowboe_settings["mark every"]) # smoothed pmf
     plt.xlabel(cowboe_settings['reaction coordinate unit'],fontsize=14,weight='bold')
     plt.ylabel(r'PMF F($\xi$) (kcal/mol)',fontsize=14,weight='bold')
-    plt.xlim(cowboe_settings['xlim'])
-    plt.ylim(cowboe_settings['ylim'])
-    plt.yticks(range(int(cowboe_settings['ylim'][0]),int(cowboe_settings['ylim'][1]+2.0),2))
+    _axis_limits()
 
     plt.legend(loc='best')#plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
     # # plt.title('PMF and smoothened curves')
@@ -121,9 +180,7 @@ def pmftopoints(**kwargs):
     # plt.legend(loc='best')#plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
     plt.xlabel(cowboe_settings['reaction coordinate unit'],fontsize=14,weight='bold')
     plt.ylabel(r'dF($\xi$)/d$\xi$ (kcal/mol/$\AA$)',fontsize=14,weight='bold')
-    plt.xlim(cowboe_settings['xlim'])
-    plt.ylim(cowboe_settings['ylim'])
-    plt.yticks(range(int(cowboe_settings['ylim'][0]),int(cowboe_settings['ylim'][1]+2.0),2))
+    _axis_limits()
 
     # # plt.title(r'$\Delta$ PMF and smoothened curves')
     plt.savefig('gradient-actual+polyfit.{}'.format(cowboe_settings['fig extension']),bbox_inches = 'tight', dpi=300)
@@ -160,9 +217,7 @@ def pmftopoints(**kwargs):
     plt.plot(x[extremes], y[extremes], '*',c ='k')
     plt.ylabel(r'$\Delta$ PMF',fontsize=14,weight='bold')
     plt.xlabel(cowboe_settings['reaction coordinate unit'],fontsize=14,weight='bold')
-    plt.xlim(cowboe_settings['xlim'])
-    plt.ylim(cowboe_settings['ylim'])
-    plt.yticks(range(int(cowboe_settings['ylim'][0]),int(cowboe_settings['ylim'][1]+2.0),2))
+    _axis_limits()
 
     # # plt.title('Initial window guess')
     
@@ -184,38 +239,51 @@ def pmftopoints(**kwargs):
     
     bounds = tuple(bounds)
     
-    with open(os.path.join(os.sep,loc,'variables.pkl'), 'wb') as f:
+    with open(os.path.join(loc,'variables.pkl'), 'wb') as f:
         pickle.dump([x, y, extremes, extreme_values, crest, trough, bounds], f, protocol=-1)
     
     os.chdir(oldpath)
     
     return None
 
+@_restore_state
 def cowboe(**kwargs):
     """
     cowboe algorithm for iteration and window selection
 
     Parameters:
-        A = float
+        A : float
             Optimization parameter 'A' for NM algorithm and parameter 1 of cowboe.
     
-        B = float
+        B : float
             Parameter 'B' for the cowboe equation
         
-        V = float
+        V : float
             Optimization parameter for NM algorithm which controls energy barrier.
     
-        sc = int
+        sc : int
             Sampling considered for each windows in conventional method in nano seconds e.g. 8 ns
         
-        name = str
+        name : str
             Name of the point being evaluated
         
-        subtype = str
+        subtype : str
             Name of the sub type of the system
         
-        location = string
+        location : string
             Location of the pickled variable file created from the test file in pmftopoints().
+
+        equal_sampling : bool, optional
+            True gives every window the same sampling time, False distributes it in
+            proportion to the window width. Default is cowboe_settings['equal_sampling'].
+
+        rcstart : float, optional
+            Start of the reaction coordinate range used for the sampling budget.
+            Default is cowboe_settings['conv. min of 1st window'].
+
+        rcstop : float, optional
+            End of the reaction coordinate range used for the sampling budget.
+            Default is cowboe_settings['conv. min of last window'].
         
     Returns:
         None
@@ -274,12 +342,14 @@ def cowboe(**kwargs):
         
         plt.axhline(V, linestyle='--', c='r')    
         # plt.xticks(Mss, rotation=90)
-        plt.xticks(range(cowboe_settings['xlim'][0],cowboe_settings['xlim'][1]+2,2))
+        if cowboe_settings['xlim'] is not None:
+            plt.xticks(range(int(cowboe_settings['xlim'][0]),int(cowboe_settings['xlim'][1])+2,2))
         plt.yticks(np.linspace(0,1.0,6))
         # plt.yticks(range(cowboe_settings['ylim'][0],cowboe_settings['ylim'][1]+2,2))
 
         plt.ylabel(r'U (kcal/mol)',fontweight='bold')
-        plt.xlim(cowboe_settings['xlim'])
+        if cowboe_settings['xlim'] is not None:
+            plt.xlim(cowboe_settings['xlim'])
         plt.ylim((0,V))
         plt.xlabel(cowboe_settings["reaction coordinate unit"],fontweight='bold')
         # plt.title('Potential from cowboe')
@@ -320,98 +390,6 @@ def cowboe(**kwargs):
         
         return K, Windowsnew, Mss
     
-    def writeinputdic(pointname, server, A, B, V, windows):
-    
-    
-        if server == 'cedar' :
-            tc = 192
-            sf = '/scratch/vasudevn/OPT/equal'
-        elif server == 'graham' : 
-            tc = 160
-            sf = '/project/6003277/vasudevn/OPT/equal'
-        elif server == 'beluga' : 
-            tc = 160
-            sf = '/lustre04/scratch/vasudevn/OPT/equal'
-        elif server == 'niagara': 
-            tc = 160
-            sf = '/gpfs/fs0/scratch/x/xili/vasudevn/OPT/equal'
-    
-    
-        if server == 'cedar' :
-            tc = 192
-            sf = '/scratch/vasudevn/OPT/equal/BENCHMARK_CONVENTIONAL'
-        elif server == 'graham' : 
-            tc = 160
-            sf = '/project/6003277/vasudevn/OPT/equal/BENCHMARK_CONVENTIONAL'
-        elif server == 'beluga' : 
-            tc = 160
-            sf = '/lustre04/scratch/vasudevn/OPT/equal/BENCHMARK_CONVENTIONAL'
-        elif server == 'niagara': 
-            tc = 160
-            sf = '/gpfs/fs0/scratch/x/xili/vasudevn/OPT/equal/BENCHMARK_CONVENTIONAL'
-        elif server == 'narval':
-            tc = 160
-            sf = '/scratch/vasudevn/project/6003277/vasudevn/BENCHMARK_CONVENTIONAL'
-        
-        A = str(A)
-        B = str(B)
-        V = str(V)
-        
-        # if sys.platform == 'linux' :
-        print("p%s_%s = {\n\
-        'A'             :%s,\n\
-        'B'             :%s,\n\
-        'V'             :%s,\n\
-        'wins'          :%d,\n\
-        'sc'            :%d,\n\
-        'lmr'           :'/A=%s_B=%s_V=%s.txt',\n\
-        'subloc'        :'%s/%s',\n\
-        'loc'           :'/media/sf_dive/Research_work/afinalpaperrun/analysis/OPT/test/algorithm/bvn/%s',\n\
-        'datafileloc'   :'/media/sf_dive/Research_work/afinalpaperrun/analysis/OPT/test/algorithm/datafiles/%s',\n\
-        'outputloc'     :'/media/sf_dive/Research_work/afinalpaperrun/analysis/OPT/test/algorithm/folder',\n\
-        'server'        :'%s',\n\
-        'total_cpu'     :%d,\n\
-        'pair'          :16.0,\n\
-        'skin'          :2.0 ,\n\
-        'ts'            :2,\n\
-        'kspace'        :'pppm 1e-6',\n\
-        'mpc'           :512,\n\
-        'mail'          :'TRUE',\n\
-        'ringcoms'      :'TRUE',\n\
-        'traj'          :'TRUE',\n\
-        'f'             :['%s'],\n\
-        'subtype'       :'%s',\n\
-        'justsh'        :'nd'\n\
-                }"%(pointname,server,A,B,V,len(windows)-1,samplingconsidered,\
-              A,B,V,sf,pointname,pointname,subtype,server,tc,pointname,subtype))
-        # elif sys.platform== 'win32':
-        #     print("p%s_%s = {\n\
-        #     'A'             :%s,\n\
-        #     'B'             :%s,\n\
-        #     'V'             :%s,\n\
-        #     'wins'          :%d,\n\
-        #     'sc'            :%d,\n\
-        #     'lmr'           :'/A=%s_B=%s_V=%s.txt',\n\
-        #     'subloc'        :'%s/%s',\n\
-        #     'loc'           :'D:\\Research_work\\afinalpaperrun\\analysis\\OPT\\test\\algorithm\\bvn\\%s',\n\
-        #     'datafileloc'   :'D:\\Research_work\\afinalpaperrun\\analysis\\OPT\\test\\algorithm\\datafiles\\%s',\n\
-        #     'outputloc'     :'D:\\Research_work\\afinalpaperrun\\analysis\\OPT\\test\\algorithm\\folder',\n\
-        #     'server'        :'%s',\n\
-        #     'total_cpu'     :%d,\n\
-        #     'pair'          :16.0,\n\
-        #     'skin'          :2.0 ,\n\
-        #     'ts'            :2,\n\
-        #     'kspace'        :'pppm 1e-6',\n\
-        #     'mpc'           :512,\n\
-        #     'mail'          :'TRUE',\n\
-        #     'ringcoms'      :'TRUE',\n\
-        #     'traj'          :'TRUE',\n\
-        #     'f'             :['%s'],\n\
-        #     'subtype'       :'%s',\n\
-        #     'justsh'        :'nd'\n\
-        #             }"%(pointname,server,A,B,V,len(windows)-1,samplingconsidered,\
-        #           A,B,V,sf,pointname,pointname,subtype,server,tc,pointname,subtype))    
-
     iniloc = os.getcwd()
     
     A                   = kwargs['A']
@@ -420,7 +398,7 @@ def cowboe(**kwargs):
     samplingconsidered  = kwargs['sc']
     name                = kwargs['name']
     subtype             = kwargs['subtype']
-    location            = kwargs['location']
+    location            = os.path.abspath(kwargs['location'])
     equalsampling       = kwargs.get('equal_sampling', cowboe_settings['equal_sampling'])
     rcstart             = kwargs.get('rcstart', cowboe_settings["conv. min of 1st window"])  
     rcstop              = kwargs.get('rcstop', cowboe_settings["conv. min of last window"])
@@ -477,8 +455,7 @@ def cowboe(**kwargs):
 
         for exr in x[crest]:
             plt.axvline(exr, ls='--', c='g')
-        plt.xlim(cowboe_settings['xlim'])
-        plt.ylim(cowboe_settings['ylim'])
+        _axis_limits(yticks=False)
         plt.savefig('up and down_%.4f_%.4f.%s' % (A, B, cowboe_settings['fig extension']), bbox_inches='tight', dpi=300)
         plt.title('A = %.4f & B = %.4f - initial guess' %(A,B))
         plt.show()
@@ -494,7 +471,7 @@ def cowboe(**kwargs):
     else:
         os.mkdir(loc), os.chdir(loc)
 
-    with open(os.path.join(os.sep,location,'variables.pkl'), 'rb') as f:  # Python 3: open(..., 'rb')
+    with open(os.path.join(location,'variables.pkl'), 'rb') as f:  # Python 3: open(..., 'rb')
         x, y, extremes, extreme_values, crest, trough, bounds = pickle.load(f)
 
     ini_plot(extremes, crest, trough)
@@ -640,9 +617,7 @@ def cowboe(**kwargs):
 
     # plt.xticks(windows, rotation=90)
     # plt.xlim((x[-1]-1, x[0]+1))
-    plt.xlim(cowboe_settings['xlim'])
-    plt.ylim(cowboe_settings['ylim'])
-    plt.yticks(range(int(cowboe_settings['ylim'][0]),int(cowboe_settings['ylim'][1]+2.0),2))
+    _axis_limits()
 
     # plt.title('A = %.4f & B = %.4f - from cowboe' %(A,B))
     plt.ylabel(r'$\Delta$ PMF',fontsize=14,weight='bold')
@@ -795,44 +770,14 @@ def cowboe(**kwargs):
     os.chdir(iniloc)
     
     print('\nDone!')
-    
-    # print('\n')
-    # writeinputdic(pointname,'graham',A,B,V,windows)
-    # print('\n')
-    # writeinputdic(pointname,'cedar',A,B,V,windows)
-    # print('\n')
-    # writeinputdic(pointname,'beluga',A,B,V,windows)
-    # print('\n')
-    # writeinputdic(pointname,'niagara',A,B,V,windows)
-    # print('\n')
-    # writeinputdic(pointname,'narval',A,B,V,windows)
-    # print('\n')
 
-
-    # if sys.platform=='linux':
-    #     src_folder = f"/media/sf_OD/ACADEMICS/papers/plotfiles/{name}"
-    #     dst_folder = f"/media/sf_dive/Research_work/afinalpaperrun/analysis/OPT/test/algorithm/bvn/{name}"
-    
-    # elif sys.platform=='win32':
-    #     src_folder = f"D:\\OneDrive - McMaster University\\Drive\\ACADEMICS\\papers\\plotfiles\\{name}"
-    #     dst_folder = f"D:\\Research_work\\afinalpaperrun\\analysis\\OPT\\test\\algorithm\\bvn\\{name}"
-       
-    # Check if the destination folder already exists
-    # if os.path.exists(dst_folder):
-    #     # If the destination folder exists, remove it
-    #     shutil.rmtree(dst_folder)
-    
-    # Copy the folder and its contents to the destination folder
-    # shutil.copytree(src_folder, dst_folder)
-    
-    os.chdir(iniloc)
-
-    
     return None
 
+@_restore_state
 def cowboe_wham(**kwargs):
     """
-    WHAM wrapper for PMF generation using trajectory files and user must have wham installed in system path
+    WHAM wrapper for PMF generation using trajectory files and user must have wham installed in system path.
+    Raises FileNotFoundError if wham is not in the system path and RuntimeError if wham fails.
     
     Grossfield, Alan, “WHAM: the weighted histogram analysis method”, 
     version 2.0.10, http://membrane.urmc.rochester.edu/wordpress/?page_id=126
@@ -865,10 +810,8 @@ def cowboe_wham(**kwargs):
     currentdir = os.getcwd()
     
     freefile    = kwargs.get('name', 'cowboe_pmf_output.txt')
-    loc         = kwargs['location']
+    loc         = os.path.abspath(kwargs['location'])
     MCnum       = kwargs.get('MCtrials', 0)
-    
-    os.chdir(loc)
     
     metadatafile        = kwargs.get('metadatafile', wham_settings["metadatafile"])
     hist_min            = kwargs.get('hist_min', wham_settings["hist_min"])
@@ -880,27 +823,36 @@ def cowboe_wham(**kwargs):
     numMCtrials         = MCnum
     randSeed            = random.randint(9999,10000000)
     
+    wham = shutil.which('wham')
+    if wham is None:
+        raise FileNotFoundError("The 'wham' executable was not found in the system path. "
+                                "It is available at http://membrane.urmc.rochester.edu/wordpress/?page_id=126")
+    
+    command = [wham, '%.4f' % hist_min, '%.4f' % hist_max, '%d' % num_bins, '%.6f' % tol,
+               '%.4f' % temp, '%d' % numpad, str(metadatafile), str(freefile),
+               '%d' % numMCtrials, '%d' % randSeed]
+    
     print('\n')
-    print("Calling WHAM for PMF generation using trajectory files.\nMust have wham installed in system path\n\ncite:\nGrossfield, Alan, “WHAM: the weighted histogram analysis method”,\nversion 2.0.10, http://membrane.urmc.rochester.edu/wordpress/?page_id=126")
-    print('\nUsing: wham %.4f %.4f %d %.6f %.4f %d %s %s %d %d\n'%(hist_min, hist_max, num_bins, tol, temp, numpad, metadatafile, freefile, numMCtrials, randSeed))
-    try:
-        if metadatafile != 0:
-            os.system('wham %.4f %.4f %d %.6f %.4f %d %s %s %d %d > wham_output.txt'%(hist_min, hist_max, num_bins, tol, temp, numpad, metadatafile, freefile, numMCtrials, randSeed))
-        else :
-            os.system('wham %.4f %.4f %d %.6f %.4f %d %s %s > wham_output.txt'%(hist_min, hist_max, num_bins, tol, temp, numpad, metadatafile, freefile))
-        print('\nPMF calculation done!\n\ncopying PMF file to the current directory.')
+    print("Calling WHAM for PMF generation using trajectory files.\n\ncite:\nGrossfield, Alan, “WHAM: the weighted histogram analysis method”,\nversion 2.0.10, http://membrane.urmc.rochester.edu/wordpress/?page_id=126")
+    print('\nUsing: wham %s\n' % ' '.join(command[1:]))
+    
+    with open(os.path.join(loc, 'wham_output.txt'), 'w') as whamlog:
+        result = subprocess.run(command, cwd=loc, stdout=whamlog, stderr=subprocess.STDOUT)
+    
+    if result.returncode != 0 or not os.path.isfile(os.path.join(loc, freefile)):
+        raise RuntimeError("wham did not produce '{}' (exit code {}). See {} for its output.".format(
+            freefile, result.returncode, os.path.join(loc, 'wham_output.txt')))
+    
+    print('\nPMF calculation done!\n\ncopying PMF file to the current directory.')
+    if os.path.abspath(currentdir) != loc:
         shutil.copy(os.path.join(loc,freefile),currentdir)
-        os.chdir(currentdir)
-    except:
-        print('\nwham not found in system path or error copying files')
-        os.chdir(currentdir)
-        
     
     return None
 
 def pmfdiff(**kwargs):
     """
-    Plots two pmf curves and the abs difference between them.
+    Plots two pmf curves and the abs difference between them. Only the reaction
+    coordinate values present in both files are used.
 
     Parameters:
         pmf1 : str
@@ -922,6 +874,13 @@ def pmfdiff(**kwargs):
     
     
     free1, free2 = np.loadtxt(free1), np.loadtxt(free2)
+    
+    # keeping only the reaction coordinate values present in both files
+    _, ind1, ind2 = np.intersect1d(np.round(free1[:,0], 6), np.round(free2[:,0], 6), return_indices=True)
+    if len(ind1) == 0:
+        raise ValueError('The two PMF files have no reaction coordinate values in common.')
+    free1, free2 = free1[ind1], free2[ind2]
+    
     f1, f2, e1, e2 = free1[:,0:2], free2[:,0:2], free1[:,2], free2[:,2]
     if cowboe_settings['error bar'] : 
         plt.errorbar(f1[::,0], f1[::,1],yerr=e1,lw=1.5,capsize=2,errorevery=cowboe_settings['error every'],elinewidth=1.5,label=c1)
@@ -1039,9 +998,7 @@ def pmfcompare(**kwargs):
     if markzero :
         plt.axhline(y=0.0,ls='--',c='r')
         
-    plt.xlim(cowboe_settings['xlim'])
-    plt.ylim(cowboe_settings['ylim'])
-    plt.yticks(range(int(cowboe_settings['ylim'][0]),int(cowboe_settings['ylim'][1]+2.0),2))
+    _axis_limits()
 
     if lloc == 'inside':
         plt.legend(loc = 'best') 
@@ -1124,7 +1081,7 @@ def cowboefit(**kwargs):
         max_pos = np.argmax(np.abs(test_y - bench_y))
 
         # Compute the absolute area between the curves using the trapezoidal rule
-        absolute_area = np.trapz(np.abs(test_y - bench_y), x)
+        absolute_area = _trapz(np.abs(test_y - bench_y), x)
 
         # Create a figure to display the curves and the maximum vertical distance
         fig, ax = plt.subplots()
@@ -1149,6 +1106,7 @@ def cowboefit(**kwargs):
                        ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='red', alpha=0.25), fontsize=11)
         ax.legend()
         plt.savefig('maximum_local_deviation.{}'.format(cowboe_settings['fig extension']),bbox_inches='tight', dpi=300)
+        plt.close(fig)
 
         
         # Create a figure to display the curves and the absolute area
@@ -1172,6 +1130,7 @@ def cowboefit(**kwargs):
 
         #ax.legend()
         plt.savefig('integral_of_deviation.{}'.format(cowboe_settings['fig extension']),bbox_inches='tight', dpi=300)
+        plt.close(fig)
 
         return max_vertical_distance, absolute_area, min(x), max(x), x[max_pos]
     
@@ -1185,90 +1144,46 @@ def cowboefit(**kwargs):
     vdist, varea, xmin, xmax,  maxpos = va(cleantestfile, cleanbenchfile)
     varea_norm = varea/(xmax-xmin)
     
-    outdict = {'absolute maximum deviation' : round(vdist,4),
-               'maximum position': round(maxpos,4),
-               'absolute integral error': round(varea,4),
-               'x range':[xmin,xmax],
-               'Normalized area' : round(varea_norm,4)}
+    outdict = {'absolute maximum deviation' : round(float(vdist),4),
+               'maximum position': round(float(maxpos),4),
+               'absolute integral error': round(float(varea),4),
+               'x range':[float(xmin),float(xmax)],
+               'Normalized area' : round(float(varea_norm),4)}
 
     
     print(f'\nAbsolute maximum deviation : {vdist:.4f}\n\tIt is at x={maxpos:.4f}\nAbsolute integral error: {varea:.4f}\n\tIt is between x=[{xmin},{xmax}]\nThe normalized area : {varea_norm:.4f}\n')
     
     return outdict   
     
-def cowboeNM(**kwargs) :
+def _nelder_mead(A, V, fit, restricted):
     """
-    Nelder-Mead optimization algorithm for the cowboe module.
+    Shared implementation of cowboeNM (restricted=False) and cowboeRNM
+    (restricted=True). The restricted variant skips the expansion move.
 
-    Parameters:
-        A = array
-            A values of the 3 initial points for the 2 parameter optimization.
-        
-        V = array
-            V or energy barrier values of the 3 initial points for the 2 parameter optimization.
-    
-        fit = array
-            Fitness or the area difference value between the benchmark and the test case.
-        
-    Returns:
-        conv = dict.
-            Dictionary with possible moves for the current simplex
+    Pseudocode of the simplex Nelder-Mead optimization (lower fit is better):
+
+        calculate centroid of the best and the other (second best) point
+        calculate reflected
+
+        if reflected is better than best:
+            calculate expanded (not in the restricted variant)
+            replace worst with the better of reflected and expanded
+
+        else if reflected is worse than all but worst:
+            calculate outward contracted
+            if outward contracted is better than reflected: replace worst with it
+            else: shrink the search area
+
+        else if reflected is worse than all:
+            calculate inward contracted
+            if inward contracted is better than worst: replace worst with it
+            else: shrink the search area
+
+        else:
+            replace worst with reflected
+
+        stop once the solution is within tolerance
     """
-    
-    # #################################################################
-    
-    # Pseudocode of the Simplex Nelder-Mead Optimization
-    
-    # Initialize the simplex with  n-1 random starting parameter value combinations e.g. [A, V], 
-    # where n is the number of parameters being optimized.
-    
-    # Restricted Nelder-Mead algorithm:
-    
-    # while loop not done
-    
-    #     calculate centroid
-    #     calculate reflected
-        
-    #     if reflected is better than best solution then
-    #         calculate expanded
-    #         replace worst solution with better of reflected and expanded
-            
-    #     else if reflected is worse than all but worst then
-    #         calculate outward contracted 
-            
-    #         if outward contracted is better than reflected
-    #             replace worst solution with outward contracted
-    #         end if 
-            
-    #         else
-    #             shrink the search area
-            
-    #     else if reflected is worse than all 
-    #         calculate inward contracted
-            
-    #         if inward contracted is better than worst
-    #             replace worst solution with inward contracted
-    #         end if
-            
-    #         else
-    #             shrink the search area
-    
-    #     else
-    #         replace worst solution with reflected
-            
-    #     end if
-        
-    #     if the solution is within tolerance, exit loop
-        
-    # end loop
-    
-    # return best solution found 
-    
-    A = kwargs['A']
-    V = kwargs['V']
-    fit = kwargs['fit']
-    
-    
     logA        = {1:np.log(A[0])    ,    2:np.log(A[1])   ,  3:np.log(A[2]) } 
     V           = {1:V[0]           ,    2:V[1]           ,  3:V[2]}
     fit_raw = {'fit_1': fit[0],  'fit_2': fit[1],  'fit_3': fit[2]  }
@@ -1535,59 +1450,24 @@ def cowboeNM(**kwargs) :
 
         
     def convertor(p):
-        
-        return([np.exp(p[0]), p[1]])
-    
-    def A_convertor(ref, exp, in_con, out_con, s_wor, s_oth):
-        
-        c_ref       = convertor(ref)
-        c_exp       = convertor(exp)
-        c_in_con    = convertor(in_con)
-        c_out_con   = convertor(out_con)
-        c_s_wor     = convertor(s_wor)
-        c_s_oth     = convertor(s_oth)
-        
-        return {
-            'reflection':c_ref, 
-            'expansion':c_exp, 
-            'in_contract':c_in_con, 
-            'out_contract':c_out_con, 
-            'shrink_worst':c_s_wor, 
-            'shrink_other':c_s_oth
-            }
-    
-    # def A_convertor(ref, in_con, out_con, s_wor, s_oth):
-        
-    #     c_ref       = convertor(ref)
-    #     #c_exp       = convertor(exp)
-    #     c_in_con    = convertor(in_con)
-    #     c_out_con   = convertor(out_con)
-    #     c_s_wor     = convertor(s_wor)
-    #     c_s_oth     = convertor(s_oth)
-        
-    #     return {
-    #         'reflection':c_ref, 
-    #         #'expansion':c_exp, 
-    #         'in_contract':c_in_con, 
-    #         'out_contract':c_out_con, 
-    #         'shrink_worst':c_s_wor, 
-    #         'shrink_other':c_s_oth
-    #         }
-        
-    
+
+        return [float(np.exp(p[0])), float(p[1])]
+
     alpha   = cowboe_settings['NM_alpha']
     gamma   = cowboe_settings['NM_gamma']
     beta    = cowboe_settings['NM_beta']
     delta   = cowboe_settings['NM_delta']
-    
+
     cen, ref, best, worst, other, bes, wor, oth = Reflection(logA, V, F, alpha)
-    exp = Expansion(cen, ref, best, worst, other, gamma)
-    in_con = inner_contraction(cen, wor, best, worst, other, beta)
-    out_con = outer_contraction(ref, cen, wor, best, worst, other, beta )
+    conv = {'reflection': convertor(ref)}
+    if not restricted:
+        conv['expansion'] = convertor(Expansion(cen, ref, best, worst, other, gamma))
+    conv['in_contract'] = convertor(inner_contraction(cen, wor, best, worst, other, beta))
+    conv['out_contract'] = convertor(outer_contraction(ref, cen, wor, best, worst, other, beta))
     s_wor, s_oth = Shrink(wor, oth, best, worst, other, delta)
-    
-    conv = A_convertor(ref, exp, in_con, out_con, s_wor, s_oth)
-    # conv = A_convertor(ref, in_con, out_con, s_wor, s_oth)
+    conv['shrink_worst'] = convertor(s_wor)
+    conv['shrink_other'] = convertor(s_oth)
+
     print('\n')
     print('{}\t\t{}\t{}'.format('Move','A','V'))
     print('==============================')
@@ -1595,410 +1475,51 @@ def cowboeNM(**kwargs) :
         conv[k] = [round(i, 4) for i in v]
         print('{}\t{}\t{}'.format(k,conv[k][0],conv[k][1]))
     print('==============================')
-    
+
     return conv
 
-def cowboeRNM(**kwargs) :
+def cowboeNM(**kwargs) :
     """
-    (Restricted) Nelder-Mead optimization algorithm for the cowboe module .
+    Nelder-Mead optimization algorithm for the cowboe module.
 
     Parameters:
-        A = array
+        A : array
             A values of the 3 initial points for the 2 parameter optimization.
         
-        V = array
+        V : array
             V or energy barrier values of the 3 initial points for the 2 parameter optimization.
     
-        fit = array
+        fit : array
             Fitness or the area difference value between the benchmark and the test case.
         
     Returns:
-        conv = dict.
+        conv : dict
             Dictionary with possible moves for the current simplex
-            
     """
-    
-    # Pseudocode of the Simplex Nelder-Mead Optimization
-    
-    # Initialize the simplex with  n-1 random starting parameter value combinations e.g. [A, V], 
-    # where n is the number of parameters being optimized.
-    
-    # Restricted Nelder-Mead algorithm:
-    
-    # while loop not done
-    
-    #     calculate centroid
-    #     calculate reflected
-        
-    #     if reflected is better than best solution then
-    #         replace worst solution with reflected
-            
-    #     else if reflected is worse than all but worst then
-    #         calculate outward contracted 
-            
-    #         if outward contracted is better than reflected
-    #             replace worst solution with outward contracted
-    #         end if 
-            
-    #         else
-    #             shrink the search area
-            
-    #     else if reflected is worse than all 
-    #         calculate inward contracted
-            
-    #         if inward contracted is better than worst
-    #             replace worst solution with inward contracted
-    #         end if
-            
-    #         else
-    #             shrink the search area
-    
-    #     else
-    #         replace worst solution with reflected
-            
-    #     end if
-        
-    #     if the solution is within tolerance, exit loop
-        
-    # end loop
-    
-    # return best solution found
-    
-    
-    
-    A = kwargs['A']
-    V = kwargs['V']
-    fit = kwargs['fit']
-    
-    
-    logA        = {1:np.log(A[0])    ,    2:np.log(A[1])   ,  3:np.log(A[2]) } 
-    V           = {1:V[0]           ,    2:V[1]           ,  3:V[2]}
-    fit_raw = {'fit_1': fit[0],  'fit_2': fit[1],  'fit_3': fit[2]  }
-    
-    area        =   list(fit_raw.values())
-    F = {1:area[0],      2:area[1],      3:area[2]} #area-pmf
-    
-    fitfunc = {}
-    
-    
-    def centroid(b, o):  #best, other
-        [x1,y1] = b
-        [x2,y2] = o
-        
-        xc = (x1+x2)/2
-        yc = (y1+y2)/2
-        
-        return [xc, yc]
-    
-    def step_plot(best, worst, other):
-    
-        Ax = [logA[1],logA[2],logA[3]]
-        Vy = [V[1], V[2], V[3]]
-        Fu = [F[1], F[2], F[3]]
-        
-        plt.plot(Ax, Vy,'k.',markersize='5')
-        ## plt.title('Step - I')
-        plt.xlabel('ln A')
-        plt.ylabel(r'$\Delta$ U')
-        plt.plot([Ax[0],Ax[1]], [Vy[0], Vy[1]], 'k-')
-        plt.plot([Ax[1],Ax[2]], [Vy[1], Vy[2]], 'k-')
-        plt.plot([Ax[2],Ax[0]], [Vy[2], Vy[0]], 'k-')
-        plt.ylim(0, .3)
-        plt.xlim((0.8,1.7))
-        for x,y,l in zip(Ax,Vy,range(len(Ax))):
+    return _nelder_mead(kwargs['A'], kwargs['V'], kwargs['fit'], restricted=False)
 
-            
-            if l+1 == best: 
-                la = 'best ({:.4f},{:.4f})'.format(np.exp(x),y)
-                label = '{:.4f}'.format(Fu[l])
-                fontc = 'g'
-                plt.plot(Ax[l], Vy[l],'g^',markersize='10', label=la)
-                
-            elif l+1 ==worst : 
-                la = 'worst ({:.4f},{:.4f})'.format(np.exp(x),y)
-                label = '{:.4f}'.format(Fu[l])
-                fontc = 'r'
-                plt.plot(Ax[l], Vy[l],'r^',markersize='10',label=la)
-    
-            else : 
-                la = 'other ({:.4f},{:.4f})'.format(np.exp(x),y)
-                label = '{:.4f}'.format(Fu[l])
-                fontc = 'y'
-                plt.plot(Ax[l], Vy[l],'y^',markersize='10',label=la)
+def cowboeRNM(**kwargs) :
+    """
+    (Restricted) Nelder-Mead optimization algorithm for the cowboe module.
+    Same as cowboeNM but without the expansion move.
 
+    Parameters:
+        A : array
+            A values of the 3 initial points for the 2 parameter optimization.
         
-            plt.annotate(label, # this is the text
-                         (x,y), # this is the point to label
-                         textcoords="offset points", # how to position the text
-                         xytext=(0,5),
-                         color = fontc,# distance from text to points (x,y)
-                         ha='center')
+        V : array
+            V or energy barrier values of the 3 initial points for the 2 parameter optimization.
+    
+        fit : array
+            Fitness or the area difference value between the benchmark and the test case.
             
-        
-        cen = centroid([logA[best], V[best]], [logA[other], V[other]])
-        plt.plot(cen[0],cen[1], 'b^',markersize='10', label='centroid ({:.4f},{:.4f})'.format(np.exp(cen[0]), cen[1]))
-        # x,y = cen[0],cen[1]
-        # plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
-        if inspect.stack()[1].function != 'Shrink':
-            #plt.plot(cen[0],cen[1], 'b^',markersize='10', label='centroid({:.4f},{:.4f})'.format(cen[0], cen[1]))
-            x,y = cen[0],cen[1]
-            plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
-            # plt.annotate('centroid', # this is the text
-            #      (x,y), # this is the point to label
-            #      textcoords="offset points", # how to position the text
-            #      xytext=(0,10), # distance from text to points (x,y)
-            #      ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='yellow', alpha=0.3))  
-        
-        return None
-        
-    def Reflection(logA, V, F, alpha):
-    
-        # ranking points based on F value -lower is closer
-        
-        best     = min(F, key=F.get)
-        worst    = max(F, key=F.get)
-        other    = 6 - (best+worst)
-    
-        bes = [logA[best], V[best]]
-        wor = [logA[worst], V[worst]] 
-        oth = [logA[other], V[other]]
-        
-        
-        fitfunc.update({'best':F[best]})
-        fitfunc.update({'worst':F[worst]})
-        fitfunc.update({'other':F[other]})
-        #step -  I
-        
-        step_plot(best, worst, other)
-        cen = centroid([logA[best], V[best]], [logA[other], V[other]])
-    
-       
-        x,y = cen[0],cen[1]
-        # plt.annotate('centroid', # this is the text
-        #          (x,y), # this is the point to label
-        #          textcoords="offset points", # how to position the text
-        #          xytext=(0,10), # distance from text to points (x,y)
-        #          ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='yellow', alpha=0.3))
-    
-        ref = [cen[0] + alpha*(cen[0] - logA[worst]), cen[1] + alpha*(cen[1] - V[worst])]
-        plt.plot(ref[0],ref[1], 'g*',markersize='10', label='Reflected ({:.4f},{:.4f})'.format(np.exp(ref[0]), ref[1]))
-        
-        x,y = ref[0],ref[1]
-        # plt.annotate('Reflected', # this is the text
-        #          (x,y), # this is the point to label
-        #          textcoords="offset points", # how to position the text
-        #          xytext=(0,10), # distance from text to points (x,y)
-        #          ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='yellow', alpha=0.3))
-    
-        
-    
-        plt.plot([ref[0],wor[0]], [ref[1],wor[1]], 'k--')
-        
-        plt.xlim((min(bes[0],wor[0],oth[0],ref[0])-0.1 , max(bes[0],wor[0],oth[0],ref[0])+0.1))
-        plt.ylim((min(bes[1],wor[1],oth[1],ref[1])-0.1 , max(bes[1],wor[1],oth[1],ref[1])+0.1))
-        # plt.title('reflection')
-        plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
-        plt.savefig('reflected.{}'.format(cowboe_settings['fig extension']),bbox_inches='tight', dpi=300)
-        plt.show()
-        plt.close()
-        
-        return cen, ref, best, worst, other, bes, wor, oth
-    
-    # def Expansion(cen, ref, best, worst, other, gamma):
-    
-    #     [xr,yr] = ref
-    #     [xc, yc] = cen
-        
-    #     [xe,ye] = [xc + gamma*(xr - xc), yc + gamma*(yr - yc)]
-        
-    #     step_plot(best, worst, other)
-    #     x,y = xe,ye
-        
-    #     exp = [x,y]
-        
-    #     plt.plot(xe,ye, 'b*',markersize='10', label = 'expanded ({:.4f},{:.4f})'.format(xe,ye))
-        
-    #     wor = [logA[worst], V[worst]]
-    #     plt.plot([exp[0],wor[0]], [exp[1],wor[1]], 'k--')
-    
-        
-    #     #plt.annotate('Expanded', # this is the text
-    #     #         (x,y), # this is the point to label
-    #     #        textcoords="offset points", # how to position the text
-    #     #        xytext=(0,10), # distance from text to points (x,y)
-    #     #        ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='yellow', alpha=0.3))
-        
-    #     plt.xlim((min(bes[0],wor[0],oth[0],exp[0])-0.1 , max(bes[0],wor[0],oth[0],exp[0])+0.1))
-    #     plt.ylim((min(bes[1],wor[1],oth[1],exp[1])-0.1 , max(bes[1],wor[1],oth[1],exp[1])+0.1))
-    #     # plt.title('expansion')
-    #     plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
-    #     plt.savefig('expanded.{}'.format(cowboe_settings['fig extension']),bbox_inches='tight', dpi=300)
-    #     plt.show()
-    #     plt.close()
-        
-    #     return exp
-    
-    def inner_contraction(cen, wor, best, worst, other, beta):
-        
-        [xc,yc],[xw,yw] = cen,wor
-        in_con = [xc + beta*(xw - xc), yc + beta*(yw - yc)]
-        
-        [xic, yic] = in_con
-        
-        step_plot(best, worst, other)
-    
-        plt.plot(xic,yic, 'k*',markersize='10', label = 'inner_c ({:.4f},{:.4f})'.format(np.exp(xic),yic))
-        plt.plot([xic,xw], [yic,yw], 'k--')
-        plt.plot([xic,xc], [yic,yc], 'k--')
-    
-    
-        
-        # plt.annotate('inner_c', # this is the text
-        #          (xic, yic), # this is the point to label
-        #          textcoords="offset points", # how to position the text
-        #          xytext=(0,10), # distance from text to points (x,y)
-        #          ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='yellow', alpha=0.3))
-        
-        plt.xlim((min(bes[0],wor[0],oth[0],in_con[0])-0.1 , max(bes[0],wor[0],oth[0],in_con[0])+0.1))
-        plt.ylim((min(bes[1],wor[1],oth[1],in_con[1])-0.1 , max(bes[1],wor[1],oth[1],in_con[1])+0.1))
-        # plt.title('inner contraction')
-        plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
-        plt.savefig('inner_c.{}'.format(cowboe_settings['fig extension']),bbox_inches='tight', dpi=300)
-        plt.show()
-        plt.close()
-        
-        return in_con
-        
-    def outer_contraction(ref, cen, wor,  best, worst, other, beta ):
-        
-        [xr,yr], [xc, yc] = ref, cen
-        out_con = [xc + beta*(xr - xc), yc + beta*(yr - yc)]
-        
-        [xoc, yoc] = out_con
-        
-        step_plot(best, worst, other)
-    
-        
-        plt.plot(xoc,yoc, 'c*',markersize='10', label='outer_c ({:.4f},{:.4f})'.format(np.exp(xoc),yoc))
-        
-        plt.plot([out_con[0],wor[0]], [out_con[1],wor[1]], 'k--')
-    
-        
-        # plt.annotate('outer_c', # this is the text
-        #          (xoc, yoc), # this is the point to label
-        #          textcoords="offset points", # how to position the text
-        #          xytext=(0,10), # distance from text to points (x,y)
-        #          ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='yellow', alpha=0.3))
-        
-        plt.xlim((min(bes[0],wor[0],oth[0],out_con[0])-0.1 , max(bes[0],wor[0],oth[0],out_con[0])+0.1))
-        plt.ylim((min(bes[1],wor[1],oth[1],out_con[1])-0.1 , max(bes[1],wor[1],oth[1],out_con[1])+0.1))
-        # plt.title('outer contraction')
-        plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
-        plt.savefig('outer_c.{}'.format(cowboe_settings['fig extension']),bbox_inches='tight', dpi=300)
-        plt.show()
-        plt.close()
-        
-        return out_con
-    
-    def Shrink(wor, oth, best, worst, other, delta):
-        [xb,yb] = bes
-        [xw,yw] = wor
-        [xo,yo] = oth
-        
-        step_plot(best, worst, other)
-        s_wor = [xb + delta *(xw-xb), yb + delta*(yw-yb)]
-        s_oth = [xb + delta *(xo-xb), yb + delta*(yo-yb)]
-        
-        x,y = s_wor[0], s_wor[1]
-        plt.plot(x,y, 'm*',markersize='10', label='s_worst ({:.4f},{:.4f})'.format(np.exp(x),y))   
-        # plt.annotate('s_worst', # this is the text
-        #          (x, y), # this is the point to label
-        #          textcoords="offset points", # how to position the text
-        #          xytext=(0,10), # distance from text to points (x,y)
-        #          ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='yellow', alpha=0.3))
-        
-        x,y = s_oth[0], s_oth[1]
-        plt.plot(x,y, 'k*',markersize='10', label='s_other ({:.4f},{:.4f})'.format(np.exp(x),y))   
-        # plt.annotate('s_other', # this is the text
-        #          (x, y), # this is the point to label
-        #          textcoords="offset points", # how to position the text
-        #          xytext=(0,10), # distance from text to points (x,y)
-        #          ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='yellow', alpha=0.3))    
-        
-        plt.xlim((min(bes[0],wor[0],oth[0],s_wor[0], s_oth[0])-0.1 , max(bes[0],wor[0],oth[0],s_wor[0], s_oth[0])+0.1))
-        plt.ylim((min(bes[1],wor[1],oth[1],s_wor[1], s_oth[1])-0.1 , max(bes[1],wor[1],oth[1],s_wor[1], s_oth[1])+0.1))
-        # plt.title('shrinking')       
-        plt.legend(loc='center left', bbox_to_anchor=(1, 0.5))
-        plt.savefig('shrink.{}'.format(cowboe_settings['fig extension']),bbox_inches='tight', dpi=300)
-        plt.show()
-        plt.close()
-        
-        return s_wor, s_oth
-        
-    def convertor(p):
-        
-        return([np.exp(p[0]), p[1]])
-    
-    # def A_convertor(ref, exp, in_con, out_con, s_wor, s_oth):
-        
-    #     c_ref       = convertor(ref)
-    #     c_exp       = convertor(exp)
-    #     c_in_con    = convertor(in_con)
-    #     c_out_con   = convertor(out_con)
-    #     c_s_wor     = convertor(s_wor)
-    #     c_s_oth     = convertor(s_oth)
-        
-    #     return {
-    #         'reflection':c_ref, 
-    #         'expansion':c_exp, 
-    #         'in_contract':c_in_con, 
-    #         'out_contract':c_out_con, 
-    #         'shrink_worst':c_s_wor, 
-    #         'shrink_other':c_s_oth
-    #         }
-    
-    def A_convertor(ref, in_con, out_con, s_wor, s_oth):
-        
-        c_ref       = convertor(ref)
-        #c_exp       = convertor(exp)
-        c_in_con    = convertor(in_con)
-        c_out_con   = convertor(out_con)
-        c_s_wor     = convertor(s_wor)
-        c_s_oth     = convertor(s_oth)
-        
-        return {
-            'reflection':c_ref, 
-            #'expansion':c_exp, 
-            'in_contract':c_in_con, 
-            'out_contract':c_out_con, 
-            'shrink_worst':c_s_wor, 
-            'shrink_other':c_s_oth
-            }
-        
-    
-    alpha   = cowboe_settings['NM_alpha']
-    #gamma   = cowboe_settings['NM_gamma']
-    beta    = cowboe_settings['NM_beta']
-    delta   = cowboe_settings['NM_delta']
-    
-    cen, ref, best, worst, other, bes, wor, oth = Reflection(logA, V, F, alpha)
-    #exp = Expansion(cen, ref, best, worst, other, gamma)
-    in_con = inner_contraction(cen, wor, best, worst, other, beta)
-    out_con = outer_contraction(ref, cen, wor, best, worst, other, beta )
-    s_wor, s_oth = Shrink(wor, oth, best, worst, other, delta)
-    
-    #conv = A_convertor(ref, exp, in_con, out_con, s_wor, s_oth)
-    conv = A_convertor(ref, in_con, out_con, s_wor, s_oth)
-    print('\n')
-    print('{}\t\t{}\t{}'.format('Move','A','V'))
-    print('==============================')
-    for k, v in conv.items():
-        conv[k] = [round(i, 4) for i in v]
-        print('{}\t{}\t{}'.format(k,conv[k][0],conv[k][1]))
-    print('==============================')
-    
-    return conv
+    Returns:
+        conv : dict
+            Dictionary with possible moves for the current simplex
+    """
+    return _nelder_mead(kwargs['A'], kwargs['V'], kwargs['fit'], restricted=True)
 
+@_restore_state
 def NMprogress(**kwargs):
     """
     provides an update on the progress of the algorithm by generating gif for steps and summarizies the function values in term of figures and convergence.
@@ -2012,9 +1533,10 @@ def NMprogress(**kwargs):
     """
 
 
-    fi = mticker.ScalarFormatter(useOffset=False, useMathText=True)
-    gi = lambda x,pos : "${}$".format(fi._formatSciNotation('%1.4e' % x))
-    fmti = mticker.FuncFormatter(gi)
+    def fmti(value):
+        """Scientific notation in mathtext, e.g. 1.2345 x 10^-3."""
+        mantissa, exponent = ('%1.4e' % value).split('e')
+        return r'${} \times 10^{{{}}}$'.format(mantissa, int(exponent))
     
     def area(x,y):
     
@@ -2097,7 +1619,6 @@ def NMprogress(**kwargs):
                           (max([np.log(i) for i in points[:,:,0].flatten()])-0.35,max(points[:,:,1].flatten())+0.1), # this is the point to label
                           textcoords="axes fraction", # how to position the text
                           xytext=(0.5,0.93), # distance from text to points (x,y)
-                          fontsize=18, 
                           ha='center',bbox=dict(boxstyle='round,pad=0.2', fc='red', alpha=0.3),size=si)
         
         plt.annotate('{}'.format(ind+1), # this is the text
@@ -2143,8 +1664,10 @@ def NMprogress(**kwargs):
                 filenames.append(file)
                     
         for filename in filenames:
-            images.append(imageio.imread(filename))
-        imageio.mimsave('cowboe_NM_steps_FPS_{}.gif'.format(FPS), images, fps=FPS)
+            with Image.open(filename) as image:
+                images.append(image.convert('RGB'))
+        images[0].save('cowboe_NM_steps_FPS_{}.gif'.format(FPS), save_all=True,
+                       append_images=images[1:], duration=int(1000/FPS), loop=0)
         
         return None
 
@@ -2339,6 +1862,9 @@ def cowboe3Dsurface(**kwargs):
     name = kwargs.get('name', 'cowboe3Dsurface.mp4')
     
     # Set up formatting for the movie files
+    if not animation.writers.is_available('ffmpeg'):
+        raise RuntimeError("cowboe3Dsurface needs ffmpeg to write the animation, but it was not "
+                           "found in the system path. See https://www.ffmpeg.org/download.html")
     Writer = animation.writers['ffmpeg']
     writer = Writer(fps=fps, metadata=dict(artist='Me'), bitrate=1800)
     points = pre_points.reshape((int(len(pre_points)/3),3,3))
@@ -2349,7 +1875,7 @@ def cowboe3Dsurface(**kwargs):
     
     
     fig = plt.figure()
-    ax = fig.gca(projection='3d')
+    ax = fig.add_subplot(projection='3d')
     
     # tri = ax.plot_trisurf(x, y, z, linewidth=0.2, antialiased=False, cmap=cm.coolwarm, edgecolor='none')
     tri = ax.plot_trisurf(x, y, z, linewidth=0.2, antialiased=False, cmap=cm.plasma, edgecolor='none')
@@ -2406,22 +1932,22 @@ def cowboeKS(**kwargs):
     """
     def distribution(w, data1, data2, loc):
     
-        sns.distplot(sorted(data1),hist=False)
-        sns.distplot(sorted(data2),hist=False)
+        _kde(data1)
+        _kde(data2)
         plt.xlabel(cowboe_settings["reaction coordinate unit"])
         plt.ylabel('pdf')      
         # plt.title('window - {}'.format(w))
-        plt.savefig(os.path.join(os.sep,loc,'dist_{}.{}'.format(w,cowboe_settings['fig extension'])),bbox_inches='tight', dpi=300)
+        plt.savefig(os.path.join(loc,'dist_{}.{}'.format(w,cowboe_settings['fig extension'])),bbox_inches='tight', dpi=300)
         plt.show()
     
-    loc = kwargs['location']
+    loc = os.path.abspath(kwargs['location'])
     per = kwargs['percentage']
     listfile = kwargs['listfile']
     
-    wins = len(glob.glob1(loc,"*.traj"))
+    wins = len(_traj_files(loc))
     print('\nFound {} individual window\'s trajectories in the folder'.format(wins))
     
-    with open(os.path.join(os.sep,loc,listfile)) as lfile:
+    with open(os.path.join(loc,listfile)) as lfile:
         lines = lfile.readlines()
         l=[]
         for line in lines:
@@ -2431,7 +1957,7 @@ def cowboeKS(**kwargs):
         pvalues = []
         KSstats = []
         for w,trajfile in enumerate(l):
-            data = np.loadtxt(os.path.join(os.sep,loc,trajfile))[:,1]
+            data = np.loadtxt(os.path.join(loc,trajfile))[:,1]
             datacut = data[:int(round(len(data)*per/100.0))]
             l1 = len(data)
             l2 = len(datacut)
@@ -2449,7 +1975,7 @@ def cowboeKS(**kwargs):
     # plt.title('p-values')
     plt.xlabel('windows')
     plt.xticks(range(len(l)))
-    plt.savefig(os.path.join(os.sep,loc,'pvalues.{}'.format(cowboe_settings['fig extension'])),bbox_inches='tight', dpi=300)
+    plt.savefig(os.path.join(loc,'pvalues.{}'.format(cowboe_settings['fig extension'])),bbox_inches='tight', dpi=300)
     plt.show()
     
     fig = plt.figure()
@@ -2459,7 +1985,7 @@ def cowboeKS(**kwargs):
     # plt.title('KS-statistics')
     plt.xlabel('windows')
     plt.xticks(range(len(l)))
-    plt.savefig(os.path.join(os.sep,loc,'KS-statistics.{}'.format(cowboe_settings['fig extension'])),bbox_inches='tight', dpi=300)
+    plt.savefig(os.path.join(loc,'KS-statistics.{}'.format(cowboe_settings['fig extension'])),bbox_inches='tight', dpi=300)
     plt.show()
     
     return None
@@ -2507,26 +2033,26 @@ def cowboe_OVL (**kwargs):
 
         if distplot:
             fig, ax = plt.subplots()
-            sns.distplot(hist1,label='window %d'%i,color='r')
-            sns.distplot(hist2,label='window %d'%j,color='b')
+            sns.histplot(x=hist1,label='window %d'%i,color='r',kde=True,stat='density')
+            sns.histplot(x=hist2,label='window %d'%j,color='b',kde=True,stat='density')
             #plt.legend()
             plt.xlabel(cowboe_settings["reaction coordinate unit"],fontsize=14,weight='bold')
             plt.ylabel('probability density function',fontsize=14,weight='bold')
-            plt.savefig(os.path.join(os.sep,loc,'windows-{}&{}.{}'.format(i,j,cowboe_settings['fig extension'])), bbox_inches='tight', dpi=300)
+            plt.savefig(os.path.join(loc,'windows-{}&{}.{}'.format(i,j,cowboe_settings['fig extension'])), bbox_inches='tight', dpi=300)
             plt.show()
         output = 1.0 - (fabs(cdf(y,x1) - cdf(x,x1)) + fabs(cdf(y,x2) - cdf(x,x2)))
         
         return round(output,4)
     
-    loc = kwargs['location']
+    loc = os.path.abspath(kwargs['location'])
     name = kwargs['name']
     listfile = kwargs['listfile']
-    distplot = kwargs['distplot']
+    distplot = kwargs.get('distplot', False)
     
-    wins = len(glob.glob1(loc,"*.traj"))
+    wins = len(_traj_files(loc))
     print('\nFound {} individual window\'s trajectories in the folder'.format(wins))
     
-    with open(os.path.join(os.sep,loc,listfile)) as lfile:
+    with open(os.path.join(loc,listfile)) as lfile:
         lines = lfile.readlines()
         l=[]
         
@@ -2535,17 +2061,17 @@ def cowboe_OVL (**kwargs):
         l.append(words[0])
     
     for trajfile in l:
-        distdata = np.loadtxt(os.path.join(os.sep,loc,trajfile))[:,1]
-        sns.distplot(distdata, hist = False, kde = True, kde_kws = {'linewidth': 2})
+        distdata = np.loadtxt(os.path.join(loc,trajfile))[:,1]
+        _kde(distdata, linewidth=2)
     plt.xlabel(cowboe_settings["reaction coordinate unit"],fontsize=14,weight='bold')
     plt.ylabel('probability density function',fontsize=14,weight='bold')
-    plt.savefig(os.path.join(os.sep,loc,'distribution-kde-{}.{}'.format(name,cowboe_settings['fig extension'])),bbox_inches='tight', dpi=300)
+    plt.savefig(os.path.join(loc,'distribution-kde-{}.{}'.format(name,cowboe_settings['fig extension'])),bbox_inches='tight', dpi=300)
     plt.show()
     
     OVL = np.zeros((wins,wins))
     
     for w,trajfile in enumerate(l):
-        d1 = np.loadtxt(os.path.join(os.sep,loc,trajfile))[:,1]
+        d1 = np.loadtxt(os.path.join(loc,trajfile))[:,1]
         print('\n')
         
         for jo in range(w,wins):
@@ -2554,7 +2080,7 @@ def cowboe_OVL (**kwargs):
                 continue
             
             if abs(w-jo) !=1 : continue
-            d2 = np.loadtxt(os.path.join(os.sep,loc,l[jo]))[:,1]
+            d2 = np.loadtxt(os.path.join(loc,l[jo]))[:,1]
 
 
             hist1=np.array(sorted(d1))    
@@ -2585,7 +2111,7 @@ def cowboe_OVL (**kwargs):
     plt.clim(0,1)
     #plt.xticks(range(wins), rotation='vertical')
     #plt.yticks(range(wins), rotation='horizontal')
-    plt.savefig(os.path.join(os.sep,loc,'OVL-{}.{}'.format(name,'jpg')),bbox_inches='tight', dpi=300)
+    plt.savefig(os.path.join(loc,'OVL-{}.{}'.format(name,'jpg')),bbox_inches='tight', dpi=300)
     plt.show()      
 
     return None     
@@ -2616,26 +2142,26 @@ def cowboe_trajcut(**kwargs):
     """
     
     per = kwargs['percentage']
-    loc = kwargs['location']
+    loc = os.path.abspath(kwargs['location'])
     listfile = kwargs.get('listfile', wham_settings["metadatafile"])
     name = kwargs['name']
     start = kwargs['start']
     
 
-    slfol = os.path.join(os.sep,loc,'{}_{}_percentage_{}'.format(name,per,start))
+    slfol = os.path.join(loc,'{}_{}_percentage_{}'.format(name,per,start))
    
     if os.path.isdir(slfol):pass
     else:os.mkdir(slfol)
     
-    trajfiles = glob.glob1(loc,"*.traj")
+    trajfiles = _traj_files(loc)
 
     for i, trajfile in enumerate(trajfiles):
-        data=np.genfromtxt(os.path.join(os.sep,loc,trajfile))
+        data=np.genfromtxt(os.path.join(loc,trajfile))
         stop = start+int(round(len(data)*per/100.0))
         datanew=data[start:stop]
-        newfile=os.path.join(os.sep,slfol,trajfile)
+        newfile=os.path.join(slfol,trajfile)
         np.savetxt(newfile,datanew)
-    shutil.copy(os.path.join(os.sep,loc,listfile),slfol)
+    shutil.copy(os.path.join(loc,listfile),slfol)
     
     return None   
 
@@ -2655,7 +2181,7 @@ def cowboe_pmfplot(**kwargs):
     
     free1  = kwargs['pmf']
     pdfname = kwargs['name']
-    splice = kwargs['splice']
+    splice = kwargs.get('splice', 0)
     
     c1 = 'PMF-I'
         
@@ -2680,15 +2206,24 @@ def settings_update():
     Prints instruction for updating default settings for the cowboe module and
     the wham calculation.
 
+    The axis limits of the PMF and gradient plots are the 'xlim' and 'ylim'
+    settings. Each is None (matplotlib chooses the range from the data, the
+    default) or a (min, max) tuple::
+
+        cowboe_settings.update({'xlim': (2, 16), 'ylim': (-0.5, 16)})  # fixed axes
+        cowboe_settings.update({'xlim': None, 'ylim': None})           # automatic
+
     Returns:
         None
     """
 
     print(f"\nTo make temporary runtime updates to variables cowboe_settings and wham_settings use,\n\
           Dict update e.g. cowboe_settings.update({{'param B' : 2.0001}})\n\n\
+          The axis limits of the PMF and gradient plots are 'xlim' and 'ylim': None lets matplotlib choose,\n\
+          a (min, max) tuple fixes them e.g. cowboe_settings.update({{'xlim' : (2, 16), 'ylim' : (-0.5, 16)}})\n\n\
               The defaults values are,\n\n\tcowboe_settings = \n\n{cowboe_settings}\n\n\twham_settings=\n\n{wham_settings}")
               
-    print(f"\nTo make permanent changes to the defaults values,\nedit the respective dict in the module initiation below \" if __name__ == '__main__' \":, in the cowboe.py file at the following location:\n\t'{os.path.dirname(inspect.getfile(cowboe))}'")
+    print(f"\nTo make permanent changes to the defaults values,\nedit the common_settings and wham_settings dicts at the end of the cowboe.py file at the following location:\n\t'{os.path.dirname(inspect.getfile(cowboe))}'")
 
     return None
 
@@ -2718,31 +2253,22 @@ common_settings = {
     "linestyles": ['-', '--', '-.', ':'],
     "mark every": 3,
     "marker size": 10,
-    "xlim": (2, 16),
-    "ylim": (-0.5, 16)
+    # Axis limits for the PMF and gradient plots as (min, max), e.g. (2, 16).
+    # None lets matplotlib choose them from the data. Change at run time with
+    #   cowboe_settings.update({'xlim': (2, 16), 'ylim': (-0.5, 16)})
+    "xlim": None,
+    "ylim": None
 }
 
-if __name__ == '__main__':
-    cowboe_settings = dict(common_settings)
-    wham_settings = {
-        "metadatafile": 'list.txt',
-        "hist_min": 2.0,
-        "hist_max": 14.5,
-        "num_bins": 100,
-        "tol": 0.0001,
-        "temp": 300.0,
-        "numpad": 0,
-        "randSeed": random.randint(9999, 10000000)
-    }
-else:
-    cowboe_settings = dict(common_settings)
-    wham_settings = {
-        "metadatafile": 'list.txt',
-        "hist_min": 2.0,
-        "hist_max": 14.5,
-        "num_bins": 100,
-        "tol": 0.0001,
-        "temp": 300.0,
-        "numpad": 0,
-        "randSeed": random.randint(9999, 10000000)
-    }
+cowboe_settings = dict(common_settings)
+
+wham_settings = {
+    "metadatafile": 'list.txt',
+    "hist_min": 2.0,
+    "hist_max": 14.5,
+    "num_bins": 100,
+    "tol": 0.0001,
+    "temp": 300.0,
+    "numpad": 0,
+    "randSeed": random.randint(9999, 10000000)
+}

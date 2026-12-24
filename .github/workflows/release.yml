@@ -1,0 +1,56 @@
+name: release
+
+# Publishes to PyPI when a GitHub release is published.
+# The release tag must match cowboe/version.py, with or without a leading "v"
+# (for example v1.1.0).
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check that the tag matches the package version
+        run: |
+          version=$(python -c "exec(open('cowboe/version.py').read()); print(__version__)")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::Release tag $GITHUB_REF_NAME does not match cowboe/version.py ($version)"
+            exit 1
+          fi
+      - name: Test
+        run: |
+          python -m pip install ".[test]"
+          python -m pytest
+        env:
+          MPLBACKEND: Agg
+      - name: Build
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/cowboe/
+    permissions:
+      id-token: write   # PyPI trusted publishing, no API token needed
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

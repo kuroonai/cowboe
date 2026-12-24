@@ -1,5 +1,9 @@
-# __init__.py
+"""
+COWBOE - Construction Of Windows Based On free Energy.
 
-# Version of the cowboe package
+Package for optimization and selection of parameters for umbrella sampling.
+"""
+
 from .version import __version__
+from .cowboe import *
 from .cowboe import __all__

@@ -1,7 +1,6 @@
-imageio
-matplotlib
+matplotlib>=3.2
 numpy
 pandas
+pillow
 scipy
-seaborn
-Shapely
+seaborn>=0.11

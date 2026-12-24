@@ -133,3 +133,18 @@ dmypy.json
 .pytype/
 ./old
 
+
+# Output of running examples/examples.py
+examples/point3/
+examples/cowboe_NM_steps_*/
+examples/3/3_*_percentage_*/
+examples/**/*.jpg
+examples/**/wham_output.txt
+examples/progress.txt
+examples/clean_*.txt
+examples/OVL-*
+examples/pol_smooth-grad.txt
+examples/cowboe3Dsurface.mp4
+
+# Sphinx output
+docs/_build/
